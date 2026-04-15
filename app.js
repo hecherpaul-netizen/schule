@@ -1,24 +1,46 @@
+import { supabase } from './supabase-config.js';
+
 // =========================================================
-// NACHRICHTEN (aus localStorage laden)
+// NACHRICHTEN (aus Supabase laden)
 // =========================================================
 let messages = [];
 
-function loadMessagesFromStorage() {
-    const stored = localStorage.getItem('isla_leones_messages');
-    if (stored) {
-        try {
-            messages = JSON.parse(stored);
-        } catch (e) {
-            messages = [];
-        }
+async function loadMessagesFromStorage() {
+    const { data, error } = await supabase
+        .from('bewertungen')
+        .select('*')
+        .order('zeitstempel', { ascending: false });
+
+    if (error) {
+        console.error('Fehler beim Laden:', error);
+        messages = [];
+    } else {
+        messages = data;
     }
     console.log('✓ Messages geladen:', messages.length);
 }
 
-function saveMessagesToStorage() {
-    localStorage.setItem('isla_leones_messages', JSON.stringify(messages));
-    updateAverageRating();
-    console.log('✓ Messages gespeichert');
+async function saveMessageToSupabase(newMessage) {
+    const { data, error } = await supabase
+        .from('bewertungen')
+        .insert([{ sterne: newMessage.sterne, nachricht: newMessage.nachricht }])
+        .select()
+        .single();
+
+    if (error) {
+        console.error('Fehler beim Speichern:', error);
+        return null;
+    }
+    return data;
+}
+
+async function deleteMessageById(id) {
+    const { error } = await supabase
+        .from('bewertungen')
+        .delete()
+        .eq('id', id);
+
+    if (error) console.error('Fehler beim Löschen:', error);
 }
 
 function updateAverageRating() {
@@ -38,8 +60,6 @@ function updateAverageRating() {
 // =========================================================
 let selectedRating = 0;
 const ratedKey = 'isla_leones_rated';
-let db = null;
-let firebaseReady = false;
 
 // =========================================================
 // DOM ELEMENTS
@@ -126,26 +146,44 @@ if (submitBtn) {
 
         const message = messageTextarea.value.trim();
 
-        // Neue Bewertung erstellen
+        loadingDiv.style.display = 'block';
+        submitBtn.disabled = true;
+
         const newMessage = {
             sterne: selectedRating,
-            nachricht: message || '(Keine Nachricht)',
-            zeitstempel: new Date().toISOString()
+            nachricht: message || '(Keine Nachricht)'
         };
 
-        // Zu messages hinzufügen und speichern
-        messages.unshift(newMessage);
-        saveMessagesToStorage();
+        const saved = await saveMessageToSupabase(newMessage);
 
-        // Set "already rated" flag
-        localStorage.setItem(ratedKey, 'true');
+        loadingDiv.style.display = 'none';
+        submitBtn.disabled = false;
 
+        if (!saved) {
+            alert('Fehler beim Speichern. Bitte versuche es erneut.');
+            return;
+        }
+
+        // Gespeicherten Eintrag (mit ID) vorne einfügen
+        messages.unshift(saved);
+        updateAverageRating();
+
+        // Formular zurücksetzen
+        selectedRating = 0;
+        updateStarDisplay(0);
+        messageTextarea.value = '';
+        charCountSpan.textContent = '0/50';
+        messageBox.style.display = 'none';
+
+        // Kurz Danke zeigen, dann Formular wieder anzeigen
         ratingForm.style.display = 'none';
         thankYouDiv.style.display = 'block';
+        setTimeout(() => {
+            thankYouDiv.style.display = 'none';
+            ratingForm.style.display = 'block';
+        }, 2000);
 
-        // Wall aktualisieren
         loadWall();
-
         console.log('✓ Bewertung gespeichert!');
     });
 }
@@ -176,7 +214,6 @@ function createCard(data) {
         return `<span class="${filled}">★</span>`;
     }).join('');
 
-    // Convert ISO string to Date if needed
     const timestamp = typeof data.zeitstempel === 'string'
         ? new Date(data.zeitstempel)
         : data.zeitstempel;
@@ -212,15 +249,6 @@ function escapeHtml(text) {
     return text.replace(/[&<>"']/g, (char) => map[char]);
 }
 
-// =========================================================
-// CHECK IF ALREADY RATED
-// =========================================================
-function checkIfAlreadyRated() {
-    if (localStorage.getItem(ratedKey) === 'true') {
-        ratingForm.style.display = 'none';
-        thankYouDiv.style.display = 'block';
-    }
-}
 
 // =========================================================
 // ADMIN PANEL
@@ -322,19 +350,16 @@ function loadStatistics() {
     const sum = messages.reduce((acc, msg) => acc + msg.sterne, 0);
     const average = (sum / total).toFixed(1);
 
-    // Zähle Sterne
     const starCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
     messages.forEach(msg => {
         starCounts[msg.sterne]++;
     });
 
-    // Berechne Prozente
     const starPercentages = {};
     for (let i = 1; i <= 5; i++) {
         starPercentages[i] = Math.round((starCounts[i] / total) * 100);
     }
 
-    // HTML zusammensetzen
     let html = `
         <div class="stat-box">
             <div class="stat-label">Gesamt Bewertungen</div>
@@ -380,7 +405,7 @@ function loadAdminComments() {
         return;
     }
 
-    messages.forEach((msg, index) => {
+    messages.forEach((msg) => {
         const item = document.createElement('div');
         item.className = 'admin-comment-item';
 
@@ -391,9 +416,10 @@ function loadAdminComments() {
         const deleteBtn = document.createElement('button');
         deleteBtn.className = 'admin-delete-btn';
         deleteBtn.textContent = 'Löschen';
-        deleteBtn.addEventListener('click', () => {
-            messages.splice(index, 1);
-            saveMessagesToStorage();
+        deleteBtn.addEventListener('click', async () => {
+            await deleteMessageById(msg.id);
+            messages = messages.filter(m => m.id !== msg.id);
+            updateAverageRating();
             loadWall();
             loadAdminComments();
             console.log('✓ Kommentar gelöscht');
@@ -408,9 +434,12 @@ function loadAdminComments() {
 // =========================================================
 // START
 // =========================================================
-loadMessagesFromStorage();
-updateAverageRating();
-initStars();
-checkIfAlreadyRated();
-loadWall();
-console.log('✓ App bereit! Bisherige Bewertungen:', messages.length);
+async function initApp() {
+    await loadMessagesFromStorage();
+    updateAverageRating();
+    initStars();
+    loadWall();
+    console.log('✓ App bereit! Bisherige Bewertungen:', messages.length);
+}
+
+initApp();
